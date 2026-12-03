@@ -1,10 +1,23 @@
 # -*- coding: utf-8 -*-
-"""色牢度染厂台 · 色差判级（纺织印染主链，非冷链/坞检/矿样同骨）。"""
+"""色牢度染厂台 · 色差判级（纺织印染主链，非冷链/坞检/矿样同骨）。
+
+f08 定边（工程形态甲）：delta_grade.status=='已判' 是 LOT 级「色差已判
+切流锁」的唯一权威态；判级置已判时把锁捺进 flow_lock_ledger 染程切流
+账册。日晒写口（light_svc）在同一立即事务内联读本态，命中即拒回刷。
+本服务不写日晒测值，也不设旁路影子轨。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+
+LOCK_KIND_LIGHT_FREEZE = "GRADE_JUDGED_LIGHT_FROZEN"
+LOCK_STAGE_GRADE = "色差判级"
+
+FREEZE_REASON = (
+    "色差已判，已判切流锁捺入染程账册：该批日晒测值冻结，禁止改测回刷"
+)
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -71,12 +84,107 @@ def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
             "UPDATE delta_grade SET status=?, updated_at=? WHERE id=?",
             (status, now_iso(), item_id),
         )
+        if status == "已判":
+            # 已判切流锁捺进染程切流账册（append-only 账册，每次落判留锁痕）
+            conn.execute(
+                "INSERT INTO flow_lock_ledger"
+                "(lot_no, stage, lock_kind, ref_no, state, reason, actor, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    str(old.get("lot_no") or ""),
+                    LOCK_STAGE_GRADE,
+                    LOCK_KIND_LIGHT_FREEZE,
+                    str(old.get("grade_no") or ""),
+                    "LOCKED",
+                    f"色差判级 {old.get('grade_no')} 置已判（{old.get('rank') or '待定'}）；"
+                    "已判切流锁生效，日晒测值冻结禁改",
+                    actor or "system",
+                    now_iso(),
+                ),
+            )
         conn.commit()
     audit("delta_grade", item_id, "status", transition_note("delta_grade", str(old.get("status")), status), actor)
+    if status == "已判":
+        audit(
+            "flow_lock_ledger",
+            item_id,
+            "grade_lock",
+            f"已判切流锁落账：lot={old.get('lot_no')} grade_no={old.get('grade_no')} -> 日晒改测拒回刷",
+            actor,
+        )
     item = get_item(item_id)
     if not item:
         raise ValueError("记录不存在")
     return item
+
+
+# ---------------------------------------------------------------------------
+# f08 · 已判切流锁：grade_svc 是已判态权威，供 light_svc 写口与 dye_gate 联读
+# ---------------------------------------------------------------------------
+
+def _grade_row(conn: Any, lot_no: str) -> Any:
+    return conn.execute(
+        "SELECT * FROM delta_grade WHERE lot_no=? ORDER BY id DESC LIMIT 1",
+        (lot_no,),
+    ).fetchone()
+
+
+def latest_lock_ledger(lot_no: str, conn: Any | None = None) -> dict[str, Any] | None:
+    sql = "SELECT * FROM flow_lock_ledger WHERE lot_no=? ORDER BY id DESC LIMIT 1"
+    if conn is not None:
+        r = conn.execute(sql, (lot_no,)).fetchone()
+        return dict(r) if r else None
+    with connect() as c:
+        r = c.execute(sql, (lot_no,)).fetchone()
+        return dict(r) if r else None
+
+
+def lock_ledger_entries(lot_no: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+    with connect() as conn:
+        if lot_no:
+            rows = conn.execute(
+                "SELECT * FROM flow_lock_ledger WHERE lot_no=? ORDER BY id DESC LIMIT ?",
+                (lot_no, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM flow_lock_ledger ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def freeze_info(lot_no: str, conn: Any | None = None) -> dict[str, Any]:
+    """该批色差已判切流锁状态（写口事务内可传入同一 conn 保证联读原子）。"""
+    if conn is not None:
+        g = _grade_row(conn, lot_no)
+        ledger = latest_lock_ledger(lot_no, conn=conn)
+    else:
+        with connect() as c:
+            g = _grade_row(c, lot_no)
+            ledger = latest_lock_ledger(lot_no, conn=c)
+    frozen = bool(g is not None and g["status"] == "已判")
+    grade_no = g["grade_no"] if g is not None else None
+    rank = g["rank"] if g is not None else None
+    return {
+        "lot_no": lot_no,
+        "frozen": frozen,
+        "judged": frozen,
+        "lock_kind": LOCK_KIND_LIGHT_FREEZE if frozen else None,
+        "grade_id": g["id"] if g is not None else None,
+        "grade_no": grade_no,
+        "rank": rank,
+        "status": g["status"] if g is not None else None,
+        "ledger_id": ledger["id"] if ledger else None,
+        "reason": (
+            f"批次 {lot_no} 色差判级 {grade_no} 已判（{rank or '待定'}），{FREEZE_REASON}"
+            if frozen
+            else f"批次 {lot_no} 色差尚未已判，日晒测值不在冻结态，可改测"
+        ),
+    }
+
+
+def is_judged(lot_no: str, conn: Any | None = None) -> bool:
+    return bool(freeze_info(lot_no, conn=conn)["frozen"])
 
 
 def search_keyword(kw: str) -> list[dict[str, Any]]:
@@ -102,7 +210,7 @@ def page_bundle() -> dict[str, Any]:
         "title": "色差判级",
         "table": "delta_grade",
         "summary": summarize(),
-        "note": "色差判级写口只服务本工序；下游可读须走 dye_gate 联读。",
+        "note": "色差判级写口只服务本工序；已判即落切流锁，日晒改测须被拒；下游可读须走 dye_gate 联读。",
     }
 
 

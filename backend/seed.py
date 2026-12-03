@@ -83,4 +83,24 @@ def seed_data() -> None:
             "INSERT INTO shade_card(card_no, lot_no, grade_no, status, note, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
             ("SC-秋香03", "LOT-秋香03", "DG-02", "草稿色卡", "seed", "seed", ts, ts),
         )
+        # f08：两条已判色差同步把切流锁捺进染程账册（日晒测值随之冻结）
+        for lot_no, grade_no, rank in (
+            ("LOT-靛蓝07", "DG-01", "A级"),
+            ("LOT-秋香03", "DG-02", "退染"),
+        ):
+            conn.execute(
+                "INSERT INTO flow_lock_ledger"
+                "(lot_no, stage, lock_kind, ref_no, state, reason, actor, created_at) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    lot_no,
+                    "色差判级",
+                    "GRADE_JUDGED_LIGHT_FROZEN",
+                    grade_no,
+                    "LOCKED",
+                    f"seed 已判 {grade_no}（{rank}）：已判切流锁落账，日晒测值冻结禁改",
+                    "seed",
+                    ts,
+                ),
+            )
         conn.commit()

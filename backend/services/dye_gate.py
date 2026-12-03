@@ -2,7 +2,8 @@
 """染程只读联检（与 coldspan linkage / assay chain 语义正交）。"""
 from __future__ import annotations
 from typing import Any
-from db import connect
+from db import connect, ensure_db, now_iso
+from services import grade_svc
 
 def _one(sql: str, args: tuple[Any, ...]) -> dict[str, Any] | None:
     with connect() as conn:
@@ -105,6 +106,135 @@ def can_seal_card(lot_no: str) -> dict[str, Any]:
     blockers = explain_blockers(lot_no)
     return {"ok": not blockers, "blockers": blockers, "lot_no": lot_no}
 
+
+# ---------------------------------------------------------------------------
+# f08 · 日晒读引用拆板：已判冻结 vs 可改测（不得并成一行）
+# ---------------------------------------------------------------------------
+
+def light_lamp(light: dict[str, Any] | None, lock: dict[str, Any]) -> dict[str, Any]:
+    """日晒齐套灯：把齐套状态与已判冻结态合成单一灯语。
+
+    已判冻结优先级最高：即使日晒齐套达标，灯也是 locked（不可改测），
+    绝不能把已判批涂成可改测的绿灯。
+    """
+    if lock.get("frozen"):
+        return {
+            "lamp": "frozen",
+            "tone": "locked",
+            "label": "已判冻结·禁改测",
+            "editable": False,
+            "complete": True if light else False,
+            "reason": lock.get("reason") or grade_svc.FREEZE_REASON,
+        }
+    if not light:
+        return {
+            "lamp": "missing",
+            "tone": "amber",
+            "label": "尚无日晒记录·可改测",
+            "editable": True,
+            "complete": False,
+            "reason": "该批尚无正式日晒条，可先写入测值",
+        }
+    measured = (
+        light.get("hours") is not None
+        and light.get("grade") is not None
+        and str(light.get("status") or "") in ("达标", "未达标")
+    )
+    if not measured or str(light.get("status") or "") == "未测":
+        return {
+            "lamp": "incomplete",
+            "tone": "amber",
+            "label": "齐套不全·可改测",
+            "editable": True,
+            "complete": False,
+            "reason": "日晒小时/等级/状态未齐套，色差未判前可改测",
+        }
+    if str(light.get("status")) == "达标":
+        return {
+            "lamp": "green",
+            "tone": "green",
+            "label": "齐套达标·可改测",
+            "editable": True,
+            "complete": True,
+            "reason": "色差尚未已判，日晒测值仍在可改测窗",
+        }
+    return {
+        "lamp": "red",
+        "tone": "red",
+        "label": "齐套未达标·可改测",
+        "editable": True,
+        "complete": True,
+        "reason": "日晒状态未达标；色差未判前仍可改测",
+    }
+
+
+def light_lock_for_lot(lot_no: str) -> dict[str, Any]:
+    """单批日晒读引用：正式日晒条 + grade_svc 已判锁 + 齐套灯。"""
+    light = latest_light(lot_no)
+    lock = grade_svc.freeze_info(lot_no)
+    lamp = light_lamp(light, lock)
+    return {
+        "lot_no": lot_no,
+        "light": light,
+        "lock": lock,
+        "lamp": lamp,
+        "frozen": bool(lock["frozen"]),
+        "editable": bool(lamp["editable"]),
+        "reject_reason": (light or {}).get("reject_reason") if light else None,
+        "reject_count": int((light or {}).get("reject_count") or 0) if light else 0,
+    }
+
+
+def light_board(limit: int = 500) -> dict[str, Any]:
+    """日晒读引用拆板总览：frozen（已判冻结）/ editable（可改测）两份。
+
+    遍历正式集合 light_fast 全部现行条（每行属于一个批号最新正式条），
+    逐条联读 delta_grade 已判态与切流账册；两份列表互不重叠。
+    """
+    with connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM light_fast ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()]
+    frozen: list[dict[str, Any]] = []
+    editable: list[dict[str, Any]] = []
+    seen_lots: set[str] = set()
+    for light in rows:
+        lot_no = str(light.get("lot_no") or "")
+        lock = grade_svc.freeze_info(lot_no)
+        lamp = light_lamp(light, lock)
+        entry = {
+            "lot_no": lot_no,
+            "test_no": light.get("test_no"),
+            "light_id": light.get("id"),
+            "light": light,
+            "lock": lock,
+            "lamp": lamp,
+            "frozen": bool(lock["frozen"]),
+            "editable": bool(lamp["editable"]),
+            "reject_reason": light.get("reject_reason"),
+            "reject_count": int(light.get("reject_count") or 0),
+        }
+        if entry["frozen"]:
+            frozen.append(entry)
+        else:
+            editable.append(entry)
+        seen_lots.add(lot_no)
+    return {
+        "title": "日晒读引用拆板（已判冻结 / 可改测）",
+        "frozen": frozen,
+        "editable": editable,
+        "counts": {
+            "total": len(rows),
+            "frozen": len(frozen),
+            "editable": len(editable),
+            "lots": len(seen_lots),
+            "frozen_lots": sorted({e["lot_no"] for e in frozen}),
+            "editable_lots": sorted({e["lot_no"] for e in editable}),
+        },
+        "note": "已判冻结与可改测拆开引用，不并成一行；已判批改测在 light_svc 写口即刻拒回刷。",
+    }
+
+
 def snapshot(lot_no: str) -> dict[str, Any]:
     return {
         "lot_no": lot_no,
@@ -116,6 +246,7 @@ def snapshot(lot_no: str) -> dict[str, Any]:
         "light": latest_light(lot_no),
         "grade": latest_grade(lot_no),
         "card": latest_card(lot_no),
+        "light_lock": light_lock_for_lot(lot_no),
         "flags": {
             "cloth_ok": cloth_ready(lot_no),
             "recipe_ok": recipe_fixed(lot_no),
@@ -124,6 +255,8 @@ def snapshot(lot_no: str) -> dict[str, Any]:
             "rub_ok": rub_ok(lot_no),
             "light_ok": light_ok(lot_no),
             "grade_ok": grade_pass(lot_no),
+            "light_frozen": grade_svc.is_judged(lot_no),
+            "light_editable": not grade_svc.is_judged(lot_no),
         },
         "blockers": explain_blockers(lot_no),
     }
@@ -136,6 +269,7 @@ def lab_overview() -> dict[str, Any]:
         draft_cards = int(conn.execute("SELECT COUNT(*) AS c FROM shade_card WHERE status='草稿色卡'").fetchone()["c"])
         reject = int(conn.execute("SELECT COUNT(*) AS c FROM delta_grade WHERE rank='退染'").fetchone()["c"])
     risky = [{"lot_no": x["lot_no"], "blockers": explain_blockers(x["lot_no"])} for x in lots[:15] if explain_blockers(x["lot_no"])]
+    board = light_board()
     return {
         "lots": lots,
         "pending_pad": pending_pad,
@@ -143,7 +277,12 @@ def lab_overview() -> dict[str, Any]:
         "draft_cards": draft_cards,
         "reject_grades": reject,
         "risky": risky,
-        "note": "总览只读；无扣留/贯验字段。",
+        "light_board": {
+            "counts": board["counts"],
+            "frozen": board["frozen"],
+            "editable": board["editable"],
+        },
+        "note": "总览只读；无扣留/贯验字段；日晒已判冻结与可改测拆板联读。",
     }
 
 def evaluate(lot_no: str) -> dict[str, Any]:
@@ -157,10 +296,11 @@ def refusal_examples() -> list[str]:
         "三项牢度未测不得判色差",
         "退染色差不得封出厂色卡",
         "草稿色卡不得冒充已封样",
+        "色差已判后日晒测值禁止改测（f08 切流锁）",
     ]
 
 def self_check() -> dict[str, Any]:
-    return {"helpers": ["cloth_ready", "recipe_fixed", "pad_fallen", "wash_ok", "rub_ok", "light_ok", "grade_pass", "explain_blockers", "can_seal_card"], "refusals": refusal_examples()}
+    return {"helpers": ["cloth_ready", "recipe_fixed", "pad_fallen", "wash_ok", "rub_ok", "light_ok", "grade_pass", "explain_blockers", "can_seal_card", "light_lamp", "light_lock_for_lot", "light_board"], "refusals": refusal_examples()}
 
 
 def stage_matrix(lot_no: str) -> list[dict[str, Any]]:

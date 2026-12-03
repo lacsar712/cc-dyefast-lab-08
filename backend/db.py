@@ -114,7 +114,27 @@ CREATE TABLE IF NOT EXISTS audit_trail (
     actor TEXT NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS flow_lock_ledger (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lot_no TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    lock_kind TEXT NOT NULL,
+    ref_no TEXT,
+    state TEXT NOT NULL DEFAULT 'LOCKED',
+    reason TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL
+);
 """
+
+# f08：日晒条上的拒因/改测簿记列（旧库幂等迁移）。
+LIGHT_FAST_ADDED_COLUMNS = {
+    "reject_reason": "TEXT",
+    "rejected_at": "TEXT",
+    "reject_actor": "TEXT",
+    "reject_count": "INTEGER NOT NULL DEFAULT 0",
+    "amend_count": "INTEGER NOT NULL DEFAULT 0",
+}
 
 BUSINESS_TABLES = (
     "cloth_lot", "dye_recipe", "pad_run", "wash_fast", "rub_fast",
@@ -124,17 +144,26 @@ BUSINESS_TABLES = (
 def now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """对既有 SQLite 库补列；全部为幂等 ADD COLUMN。"""
+    light_cols = {r[1] for r in conn.execute("PRAGMA table_info(light_fast)").fetchall()}
+    for name, decl in LIGHT_FAST_ADDED_COLUMNS.items():
+        if name not in light_cols:
+            conn.execute(f"ALTER TABLE light_fast ADD COLUMN {name} {decl}")
+
 def ensure_db() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(DB_PATH) as conn:
         conn.executescript(SCHEMA_SQL)
+        _migrate_schema(conn)
         conn.commit()
 
 @contextmanager
 def connect() -> Iterator[sqlite3.Connection]:
     ensure_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=10.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=8000")
     try:
         yield conn
     finally:

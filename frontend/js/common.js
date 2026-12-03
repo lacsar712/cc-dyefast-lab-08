@@ -32,7 +32,7 @@ window.DF = {
     if (body !== undefined) opt.body = JSON.stringify(body);
     const res = await fetch(url, opt);
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.detail || data.message || res.statusText);
+    if (!res.ok) throw new Error(data.detail || data.description || data.message || res.statusText);
     return data;
   },
   flash(msg, bad) {

@@ -58,6 +58,7 @@ STATUS_MAP = {
     401: falcon.HTTP_401,
     403: falcon.HTTP_403,
     404: falcon.HTTP_404,
+    409: falcon.HTTP_409,
 }
 
 
@@ -77,18 +78,14 @@ def _body(req: falcon.Request) -> dict[str, Any]:
 def _user(req: falcon.Request, resp: falcon.Response) -> dict[str, Any]:
     u = read_session(req).get("user")
     if not u:
-        _json(resp, {"detail": "未登录"}, 401)
-        resp.complete = True
-        raise falcon.HTTPStatus(falcon.HTTP_401, description="未登录")
+        raise falcon.HTTPUnauthorized(description="未登录")
     return u
 
 
 def _write_user(req: falcon.Request, resp: falcon.Response) -> dict[str, Any]:
     u = _user(req, resp)
     if not can_write(u.get("role", "")):
-        _json(resp, {"detail": "观察员只读"}, 403)
-        resp.complete = True
-        raise falcon.HTTPStatus(falcon.HTTP_403, description="观察员只读")
+        raise falcon.HTTPForbidden(description="观察员只读")
     return u
 
 
@@ -215,6 +212,13 @@ class CrudResource:
         try:
             item = self.svc.create_item(data, u["username"])
         except ValueError as exc:
+            if getattr(exc, "code", "") == "GRADE_JUDGED_LIGHT_FROZEN":
+                _json(resp, {
+                    "detail": str(exc),
+                    "code": exc.code,
+                    "lock": getattr(exc, "lock", {}),
+                }, 409)
+                return
             _json(resp, {"detail": str(exc)}, 400)
             return
         _json(resp, {"ok": True, "item": item})
@@ -230,9 +234,47 @@ class StatusResource:
         try:
             item = self.svc.update_status(int(item_id), str(data.get("status") or ""), u["username"])
         except ValueError as exc:
+            if getattr(exc, "code", "") == "GRADE_JUDGED_LIGHT_FROZEN":
+                _json(resp, {
+                    "detail": str(exc),
+                    "code": exc.code,
+                    "lock": getattr(exc, "lock", {}),
+                    "item": self.svc.get_item(int(item_id)),
+                }, 409)
+                return
             _json(resp, {"detail": str(exc)}, 400)
             return
         _json(resp, {"ok": True, "item": item})
+
+
+class LightAmendResource:
+    """f08 · 日晒测值改测写口：已判冻结由 light_svc 切流锁即刻拒回刷。"""
+
+    def on_post(self, req: falcon.Request, resp: falcon.Response, item_id: str) -> None:
+        u = _write_user(req, resp)
+        data = _body(req)
+        try:
+            item = light_svc.amend_values(int(item_id), data, u["username"])
+        except light_svc.LightFrozenError as exc:
+            _json(resp, {
+                "detail": str(exc),
+                "code": exc.code,
+                "lock": exc.lock,
+                "item": light_svc.get_item(int(item_id)),
+            }, 409)
+            return
+        except ValueError as exc:
+            _json(resp, {"detail": str(exc)}, 400)
+            return
+        _json(resp, {"ok": True, "item": item})
+
+
+class LightBoardResource:
+    """f08 · 日晒读引用拆板：已判冻结 / 可改测 两份联读。"""
+
+    def on_get(self, req: falcon.Request, resp: falcon.Response) -> None:
+        _user(req, resp)
+        _json(resp, dye_gate.light_board())
 
 
 def create_app() -> falcon.App:
@@ -249,6 +291,8 @@ def create_app() -> falcon.App:
     app.add_route("/api/dye/self", SelfResource())
     app.add_route("/api/dye/triage", TriageResource())
     app.add_route("/api/dye/report/{lot_no}", ReportResource())
+    app.add_route("/api/dye/light-board", LightBoardResource())
+    app.add_route("/api/lights/{item_id}/amend", LightAmendResource())
     app.add_route("/api/policy", PolicyResource())
     app.add_route("/api/health", HealthResource())
     for name, svc in RESOURCES.items():

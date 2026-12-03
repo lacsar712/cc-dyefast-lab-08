@@ -1,0 +1,117 @@
+/* f08 · 日晒已判切流锁：齐套灯 / 拆板 / 拒因 / 改测控件 */
+.lamp-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem 1.1rem;
+  margin: 0.5rem 0 0.7rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.df-lamp {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.df-lamp .dot {
+  width: 0.62rem;
+  height: 0.62rem;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.06);
+  flex: none;
+}
+.df-lamp-locked { color: #b794f6; }
+.df-lamp-green { color: var(--ok); }
+.df-lamp-amber { color: var(--warn); }
+.df-lamp-red { color: var(--bad); }
+
+.lock-badge {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid #6b4fa8;
+  color: #d6c4ff;
+  background: rgba(107, 79, 168, 0.22);
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.editable-badge {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--accent);
+  background: rgba(152, 193, 217, 0.1);
+  font-size: 0.78rem;
+  font-weight:  600;
+  white-space: nowrap;
+}
+
+.split-board {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+}
+.board-col h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  color: #b8d4e8;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  height: 1.3rem;
+  padding: 0 0.4rem;
+  border-radius: 999px;
+  background: #24344a;
+  border: 1px solid var(--line);
+  font-size: 0.78rem;
+  color: var(--ink);
+}
+.board-frozen { border-top: 2px solid #6b4fa8; }
+.board-editable { border-top: 2px solid var(--ok); }
+
+table.data td.reject-cell {
+  white-space: normal;
+  max-width: 340px;
+  color: #ffc7b8;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+table.data tr.row-frozen td { background: rgba(107, 79, 168, 0.10); }
+table.data tr.row-frozen td:first-child { box-shadow: inset 3px 0 0 #6b4fa8; }
+table.data td .reject-count { color: var(--warn); font-weight: 700; }
+
+button.mini {
+  padding: 0.22rem 0.6rem;
+  font-size: 0.8rem;
+  border-radius: 5px;
+}
+button.mini[disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: #2a3b4d;
+}
+select {
+  font: inherit;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  padding: 0.4rem 0.5rem;
+  background: #0f1722;
+  color: var(--ink);
+  width: 100%;
+}
+#amend-hint { margin: 0.5rem 0 0; font-size: 0.82rem; }
+
+@media (max-width: 900px) {
+  .split-board { grid-template-columns: 1fr; }
+  table.data td.reject-cell { max-width: 220px; }
+}
